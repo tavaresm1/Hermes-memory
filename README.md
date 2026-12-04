@@ -45,7 +45,11 @@ flowchart LR
         NR["Node-RED<br/>192.168.1.248:1880<br/>/pg-backup-status webhook"]
     end
 
+    GPU["Optional: GPU-accelerated Ollama<br/>(not yet implemented — see<br/>docs/gpu-acceleration.md)"]
+    style GPU stroke-dasharray: 5 5
+
     M0 -- "LLM + embeddings (HTTP)" --> OL
+    OL -. "future option" .-> GPU
     M0 -- "vector CRUD (libpq, scram-sha-256)" --> DB1
     GF -. "graphify_ro (read-only)" .-> DB1
     GF -. "graphify_ro (read-only)" .-> DB2
@@ -147,6 +151,14 @@ Two independent, overlapping jobs run nightly at 02:30 UTC on `tav-memory`
 
 Both are driven by `/etc/cron.d/pg-backup` and `/etc/cron.d/pg_backup_to_nas`
 (`30 2 * * *`).
+
+## GPU acceleration
+
+Not currently in use — neither `tav-memory` nor the Proxmox host has a GPU
+today (verified via `lspci`, see details). Ollama runs CPU-only. A GPU would
+speed up the LLM/embedder legs only (pgvector's HNSW search is CPU-bound
+regardless). Full writeup of the options, tradeoffs, and a recommendation:
+[`docs/gpu-acceleration.md`](docs/gpu-acceleration.md).
 
 ## Status at time of writing
 
