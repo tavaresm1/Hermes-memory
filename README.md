@@ -117,6 +117,13 @@ lives in `conf.d/10-hermes-tuning.conf` ([copy here](config/10-hermes-tuning.con
   was post-filtering and silently returning fewer than `LIMIT` rows without
   this.
 
+Everything else pgvector-specific (`m`, `ef_construction`, `ef_search`,
+`maintenance_work_mem`) is still on stock defaults — verified against the
+live indexes, researched against measured benchmarks, and confirmed fine
+at the current dataset size. Full writeup, including the one real gap
+worth remembering before a future `REINDEX`:
+[`docs/pgvector-tuning.md`](docs/pgvector-tuning.md).
+
 ## mem0 client config
 
 Hermes Agent's side of the connection — `~/.hermes/mem0.json` on the agent
