@@ -1,20 +1,43 @@
-# GPU acceleration (not yet implemented — options for later)
+# GPU acceleration
 
-## Current state
+## Update: Tav-Archive has two idle GPUs — this is no longer hypothetical
 
-Neither `tav-memory` (VM104) nor the Proxmox host it runs on (`pve`, a Dell
-PowerEdge R610) has a discrete GPU. Checked directly:
+Checked via the TrueNAS API (`device.get_gpus` on Tav-Archive, 192.168.1.210):
 
-- `tav-memory`: `lspci` shows only the QEMU virtual VGA device (`1234:1111`)
-  — no GPU passed through, no `nvidia-smi`.
-- `pve` host: `lspci` shows a Matrox G200eW (`102b:0532`) — that's the
-  iDRAC/BMC's on-board remote-console VGA chip, not a usable GPU. There is no
-  discrete graphics card in this server at all today.
+| GPU | PCI slot | Status |
+|---|---|---|
+| NVIDIA GeForce GTX 1060 6GB | `0000:01:00.0` | `available_to_host: true` — not assigned to any VM/app |
+| NVIDIA GeForce GTX 1660 | `0000:02:00.0` | `available_to_host: true` — not assigned to any VM/app |
 
-So right now, Ollama (`llama3.2:3b` for mem0's fact-extraction LLM,
-`nomic-embed-text` for embeddings) runs **CPU-only** on `tav-memory`'s 8
-vCPUs. That's fine at the current volume (453 rows, ~12MB db) but will get
-slower as memory grows and as bigger LLMs get considered.
+Tav-Archive itself: bare-metal TrueNAS SCALE 27.0.0-RC.1, Intel i7-9700K (8
+cores), 32GB RAM. Both GPUs are free for passthrough right now — no purchase
+needed, no existing workload to disrupt.
+
+This makes **moving Ollama to (or near) Tav-Archive** the clear winner over
+every option below, all of which assumed no GPU existed anywhere in the
+homelab (see "Original assessment" below for context on `tav-memory`/`pve`,
+which still have no GPU).
+
+### Recommended path
+
+1. On Tav-Archive, create a VM (TrueNAS SCALE supports this natively) and
+   passthrough **one** of the two GPUs to it — leave the other free for
+   something else later (e.g. transcoding, a second model, or a future
+   project). The GTX 1660 is the newer/faster card if only one is needed.
+2. Install the NVIDIA driver + Ollama inside that VM, pull the same two
+   models (`llama3.2:3b`, `nomic-embed-text`) that `tav-memory` currently
+   runs on CPU.
+3. Point `~/.hermes/mem0.json` at the new VM's IP for both `llm.config` and
+   `embedder.config`'s `ollama_base_url` — two lines, no other changes.
+4. Leave `tav-memory`'s Postgres/pgvector exactly where it is — GPU doesn't
+   help pgvector's HNSW search (see table below), only the Ollama legs.
+5. Decommission Ollama on `tav-memory` once the new one is verified working,
+   freeing those CPU cycles back to Postgres/the VM's other duties.
+
+This is strictly better than Option 1 from the original assessment (point at
+"some LAN machine that happens to have a GPU") because Tav-Archive is a
+NAS — always on, always reachable, not a desktop that sleeps or reboots for
+updates.
 
 ## What a GPU would and wouldn't help
 
@@ -26,66 +49,33 @@ slower as memory grows and as bigger LLMs get considered.
 
 So any GPU investment should target **Ollama specifically**, not Postgres.
 
-## Options, cheapest/simplest first
+## Original assessment (kept for context — written before the Tav-Archive GPUs were found)
 
-### 1. Point Ollama at a GPU machine you already own (zero hardware spend)
+Neither `tav-memory` (VM104) nor the Proxmox host it runs on (`pve`, a Dell
+PowerEdge R610) has a discrete GPU. Checked directly:
 
-If any LAN machine already has an NVIDIA GPU (a gaming PC, etc.), the
-lowest-effort win is to run Ollama there instead of on `tav-memory`, and
-just change two URLs in `~/.hermes/mem0.json`:
+- `tav-memory`: `lspci` shows only the QEMU virtual VGA device (`1234:1111`)
+  — no GPU passed through, no `nvidia-smi`.
+- `pve` host: `lspci` shows a Matrox G200eW (`102b:0532`) — that's the
+  iDRAC/BMC's on-board remote-console VGA chip, not a usable GPU. There is no
+  discrete graphics card in this server at all.
 
-```json
-"ollama_base_url": "http://<gpu-machine-ip>:11434"
-```
+So Ollama runs **CPU-only** on `tav-memory` today. That's fine at the
+current volume (453 rows, ~12MB db) but will get slower as memory grows.
 
-(both under `llm.config` and `embedder.config`). Install Ollama natively on
-that machine (`curl -fsSL https://ollama.com/install.sh | sh` detects the
-GPU automatically), pull the same two models (`llama3.2:3b`,
-`nomic-embed-text`), open port 11434 to the LAN, done. Postgres/pgvector
-stays exactly where it is on `tav-memory` — this only moves the inference
-leg of the diagram.
+### Other options considered, now superseded by the Tav-Archive discovery
 
-Tradeoff: that machine has to be on and reachable whenever Hermes writes or
-recalls a memory. Fine for a homelab where the box is usually on; not fine
-if it's a laptop that sleeps.
-
-### 2. PCIe GPU passthrough to `tav-memory` on Proxmox
-
-Keeps everything on one box, but requires buying a GPU and has real
-constraints here:
-
-- The `pve` host is a **2009-era Dell PowerEdge R610** — PCIe 2.0 slots only,
-  and a 1U chassis with limited slot count/airflow/length clearance. Most
-  modern consumer GPUs (even entry-level ones) are physically oversized and
-  power-hungry for this chassis; a low-profile / single-slot card (e.g. an
-  older Quadro, or a passively-cooled low-power card) is the realistic fit,
-  not a current-gen gaming card.
-- Needs IOMMU/VT-d enabled in BIOS and `vfio-pci` passthrough configured on
-  `pve` (standard Proxmox PCI passthrough procedure — assign the GPU's IOMMU
-  group to the VM in `/etc/pve/qemu-server/104.conf`, blacklist the host
-  driver for that device).
-- Once passed through, install the NVIDIA driver + CUDA toolkit inside
-  `tav-memory` and Ollama will auto-detect and use the GPU — no config
-  change needed on the mem0/Hermes side.
-
-Given the R610's age, this is the least attractive option on *this specific
-host* — it's more of a "if replacing the Proxmox host anyway" plan.
-
-### 3. Small dedicated inference box
-
-A cheap mini-PC or SBC with a modern low-power GPU (or an eGPU over
-Thunderbolt/OCuLink) running just Ollama, same idea as option 1 but
-purpose-built and always-on. Same two-URL change in `mem0.json`. This is the
-option that best matches "always-on homelab appliance" without fighting the
-R610's physical constraints.
+- **Point at an existing GPU machine** — this is exactly what Tav-Archive
+  now is; see "Recommended path" above.
+- **PCIe passthrough on the R610 (`pve`)** — still unattractive: 2009-era
+  1U chassis, PCIe 2.0, poor physical/thermal fit for a modern card. Not
+  needed now that Tav-Archive already has two GPUs sitting idle.
+- **Dedicated inference box** — also superseded; Tav-Archive already is
+  one, with hardware already paid for and already on 24/7.
 
 ## Recommendation
 
-At current memory volume (453 rows), CPU inference is not a bottleneck —
-this is a "do it when it starts to hurt" upgrade, not urgent. If/when it's
-worth doing: option 1 (point at an existing GPU machine) is the fastest test
-of whether GPU inference is worth the investment at all, with zero
-hardware spend and a two-line config change to revert. Option 3 is the right
-long-term fix if that test pays off. Option 2 (passthrough on the R610) is
-the path of most resistance given the host's age — only worth it if the
-Proxmox host itself gets replaced with newer hardware.
+Do the Tav-Archive passthrough (see "Recommended path" above) whenever
+Ollama's CPU inference time actually becomes a bottleneck — at today's
+volume (453 rows) it isn't one yet, but the hardware is sitting there ready
+whenever it's worth the ~30 minutes of setup.
