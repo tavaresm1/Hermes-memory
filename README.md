@@ -45,7 +45,7 @@ flowchart LR
         NR["Node-RED<br/>192.168.1.248:1880<br/>/pg-backup-status webhook"]
     end
 
-    GPU["Tav-Archive — bare metal<br/>i7-9700K / 32GB<br/>2x idle NVIDIA GPU<br/>(GTX 1060 6GB + GTX 1660)<br/>see docs/gpu-acceleration.md"]
+    GPU["Tav-Archive — bare metal<br/>i7-9700K / 32GB<br/>2x idle NVIDIA GPU<br/>(GTX 1060 6GB + GTX 1660)<br/>Option A: TrueNAS App (Docker)<br/>Option B: isolated VM passthrough<br/>see docs/gpu-acceleration.md"]
     style GPU stroke-dasharray: 5 5
 
     M0 -- "LLM + embeddings (HTTP)" --> OL
@@ -159,8 +159,11 @@ GPUs** (GTX 1060 6GB + GTX 1660, both unassigned — confirmed via the TrueNAS
 API) sitting ready for this. `tav-memory` and the Proxmox host have no GPU
 of their own. Ollama runs CPU-only today; a GPU would speed up the
 LLM/embedder legs only (pgvector's HNSW search is CPU-bound regardless, no
-benefit there). Full writeup, including the concrete passthrough plan for
-Tav-Archive's spare GPUs: [`docs/gpu-acceleration.md`](docs/gpu-acceleration.md).
+benefit there). Two viable paths researched: a native TrueNAS **App**
+(Docker container, no isolation/reboot needed — recommended first try) or
+an isolated **VM** passthrough (more setup, more isolation). Full writeup
+including known pitfalls from real TrueNAS SCALE deployments:
+[`docs/gpu-acceleration.md`](docs/gpu-acceleration.md).
 
 ## Status at time of writing
 
