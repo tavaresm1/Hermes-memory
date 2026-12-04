@@ -1,0 +1,32 @@
+{
+  "mode": "oss",
+  "user_id": "tavaresm1",
+  "agent_id": "hermes",
+  "oss": {
+    "llm": {
+      "provider": "ollama",
+      "config": {
+        "model": "llama3.2:3b",
+        "ollama_base_url": "http://192.168.1.251:11434"
+      }
+    },
+    "embedder": {
+      "provider": "ollama",
+      "config": {
+        "model": "nomic-embed-text",
+        "ollama_base_url": "http://192.168.1.251:11434",
+        "embedding_dims": 768
+      }
+    },
+    "vector_store": {
+      "provider": "pgvector",
+      "config": {
+        "host": "192.168.1.251",
+        "port": 5432,
+        "user": "mem0",
+        "dbname": "mem0db",
+        "password": "__REDACTED__"
+      }
+    }
+  }
+}
