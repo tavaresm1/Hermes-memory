@@ -116,6 +116,94 @@ that: the `mem0_text_lemmatized_idx` GIN index on
 every table. No action needed — this was mem0's design, not something we
 added, but it's worth knowing it already matches the recommended pattern.
 
+## mem0-specific findings (researched against mem0's own GitHub issues, verified against our installed code)
+
+Generic pgvector advice is one thing; mem0's *own* pgvector integration has
+had real, documented bugs independent of how Postgres itself is tuned.
+Checked the actual installed file
+(`mem0/vector_stores/pgvector.py` in the Hermes venv) against each one
+rather than trusting the issue tracker alone.
+
+### Score-inversion bug (mem0 #6883) — confirmed fixed in our version
+
+Versions through mem0ai 2.0.4 had a real correctness bug: the pgvector
+backend returns cosine *distance* (lower = closer) but mem0's
+`score_and_rank` assumed a *similarity* score (higher = closer) and sorted
+descending — silently ranking the **farthest** candidates first and
+dropping exact matches past the similarity threshold gate. Measured impact
+in the report: 46 of 50 "top" results weren't actually among the 50
+nearest vectors.
+
+Fixed upstream 2026-06-05 (commit `7ac8ab1`), converting at the store
+boundary: `score=max(0.0, 1.0 - float(distance))`. **Checked our installed
+file directly — we're on mem0ai 2.2.1, well past the fix, and line 367
+reads exactly `score=max(0.0, 1.0 - float(r[1])), ...` — the fix is
+present.** Not a theoretical "should be fine," confirmed in our own code.
+
+### HNSW + `user_id` filter post-filtering bug (mem0 #7598) — doesn't affect us, and we were already ahead of the proposed fix
+
+Open issue: mem0's pgvector `search()` filters by
+`payload->>'user_id' = ...` *after* an HNSW scan that only returns
+`hnsw.ef_search` (default 40) rows total — across *all* users sharing the
+table. In a genuinely multi-tenant deployment (many distinct `user_id`
+values in one collection), a user who owns a small share of the rows can
+get back almost nothing once the table is big enough for Postgres to
+prefer the HNSW index over a sequential scan. Measured: 200 users × 1,000
+rows → mean 0.3 rows returned per query, 0.6% recall.
+
+Two things worth knowing about this for us specifically:
+
+1. **It doesn't apply to our deployment as configured.** `mem0.json` has a
+   single static `user_id` ("tavaresm1") and `agent_id` ("hermes") — every
+   row in `mem0db.mem0` already matches that filter, so there's no
+   "small share of a shared table" scenario to post-filter away.
+2. **We already have one of the three proposed fixes, predating the
+   upstream proposal.** The issue's first recommended fix is a btree
+   expression index on `payload->>'user_id'`/`'agent_id'` so the planner
+   can narrow before ranking. Checked mem0's actual `create_col()` method
+   in our installed version — **it does not create this index itself**,
+   only the HNSW and GIN-lemmatized indexes. Our `mem0_user_agent_idx`
+   (see `docs/schema.sql`) was added manually in an earlier tuning pass,
+   ahead of mem0 proposing it upstream. Harmless even though our
+   single-user setup doesn't need it for the post-filtering bug, and it
+   costs nothing to keep.
+
+The issue's second proposed fix — set `hnsw.ef_search`/`hnsw.iterative_scan`
+per-query inside `search()` — is **not** in our installed version either
+(confirmed: no occurrence of either string in `pgvector.py`). This is why
+setting `hnsw.iterative_scan = relaxed_order` as a *server-wide* GUC in
+`10-hermes-tuning.conf` mattered: mem0 never sets it itself, so without the
+global default every one of mem0's queries would silently cap at 40
+candidates with no override path. The comment already in that config file
+says exactly this.
+
+### Known ceiling at extreme scale (mem0's own engineering blog) — not relevant to us, but worth knowing
+
+mem0's own team published a writeup ("How We Cut Vector Search Latency by
+70x") describing hitting a wall at **1.15TB** / high-selectivity filters:
+the Postgres planner stopped using their HNSW indexes entirely (0 scans
+logged) in favor of an 8-14 second sequential scan, and the unused indexes
+were quietly costing 325GB of storage. Their fix was dropping pgvector
+entirely for Turbopuffer (object-storage-backed vector search). Their own
+guidance: "if you have under roughly 10 million vectors and simple
+queries, you probably should not migrate." We have 453 rows. This is
+purely a documented ceiling for context, not a concern at any scale this
+deployment will realistically reach.
+
+### Community experience (r/hermesagent, r/AI_Agents) — qualitative, not a recommendation
+
+Worth knowing as context: self-hosting mem0 is reported to work correctly
+but to shift real engineering effort onto you — extraction-prompt tuning
+(what counts as memory-worthy), dedup logic (near-duplicate entries
+accumulating), and retrieval-relevance monitoring are all "bring your own"
+according to multiple self-hosters, including a Hermes user specifically
+(r/hermesagent) who eventually switched to an alternative framework
+(EverOS) to get those pieces pre-built. Not acting on this — our current
+setup works and this write-up is about the Postgres/pgvector layer, not a
+case for switching memory frameworks — but worth having on record as
+real-world signal about where the maintenance burden in a mem0 setup
+actually lives (it's not the database tuning).
+
 ## Recommendation
 
 Nothing to change today. The two things worth remembering for later:
@@ -138,3 +226,9 @@ Until then: the stock pgvector defaults mem0 shipped with are the correct
 choice for this dataset size, and the host's one real gap
 (`maintenance_work_mem`) is a zero-cost, session-scoped fix to apply only
 when it's actually needed.
+
+One mem0-version-specific action: when the Hermes Agent venv next upgrades
+`mem0ai`, diff `vector_stores/pgvector.py` against what's documented here
+(score conversion at line ~367, no per-query `ef_search`/`iterative_scan`,
+no auto-created `user_id` index) — any of those could change and would be
+worth re-checking against this doc rather than assuming nothing moved.
